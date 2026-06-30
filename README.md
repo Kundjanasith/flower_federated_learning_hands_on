@@ -44,7 +44,7 @@ ip addr
 Start the Flower server:
 
 ```bash
-python src/server.py --host 0.0.0.0 --port 8080 --num-rounds 5 --min-clients 2
+python src/server.py --host 0.0.0.0 --port 8081 --num-rounds 5 --min-clients 2
 ```
 
 The server listens on all network interfaces using `0.0.0.0`. Clients connect using the server's LAN IP address.
@@ -52,13 +52,13 @@ The server listens on all network interfaces using `0.0.0.0`. Clients connect us
 ### Client machine 1
 
 ```bash
-python src/client.py --server-address 192.168.1.10:8080 --client-id 0 --num-clients 2
+python src/client.py --server-address 192.168.1.10:8081 --client-id 0 --num-clients 2
 ```
 
 ### Client machine 2
 
 ```bash
-python src/client.py --server-address 192.168.1.10:8080 --client-id 1 --num-clients 2
+python src/client.py --server-address 192.168.1.10:8081 --client-id 1 --num-clients 2
 ```
 
 Replace `192.168.1.10` with the real IP address of the server machine.

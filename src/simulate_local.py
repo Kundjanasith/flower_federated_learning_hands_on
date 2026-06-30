@@ -1,53 +1,48 @@
-"""Single-machine Flower simulation.
+"""Single-machine Flower demo launcher.
 
-This is the easiest first demo for a classroom because it does not require multiple machines.
+This script starts one Flower server process and several Flower client processes
+on the same computer. It intentionally uses separate OS processes instead of
+Python threads because Flower/gRPC registers signal handlers, and Python allows
+signal handlers only in the main thread.
 
 Example:
     python src/simulate_local.py --num-clients 3 --num-rounds 3
+    python src/simulate_local.py --num-clients 3 --num-rounds 3 --non-iid
 """
 
 import argparse
-import threading
+import os
+import signal
+import subprocess
+import sys
 import time
-from typing import Dict, List, Tuple
-
-import flwr as fl
-import numpy as np
-from flwr.common import Metrics
-
-from client import MnistFlowerClient
+from pathlib import Path
+from typing import List
 
 
-def weighted_average(metrics: List[Tuple[int, Metrics]]) -> Metrics:
-    total_examples = sum(num_examples for num_examples, _ in metrics)
-    weighted_accuracy = sum(num_examples * m.get("accuracy", 0.0) for num_examples, m in metrics) / total_examples
-    return {"accuracy": weighted_accuracy}
+def run_process(cmd: List[str]) -> subprocess.Popen:
+    """Start a child process and stream output to the terminal."""
+    print("\n$ " + " ".join(cmd), flush=True)
+    return subprocess.Popen(cmd)
 
 
-def start_server(num_rounds: int, min_clients: int, port: int) -> None:
-    strategy = fl.server.strategy.FedAvg(
-        fraction_fit=1.0,
-        fraction_evaluate=1.0,
-        min_fit_clients=min_clients,
-        min_evaluate_clients=min_clients,
-        min_available_clients=min_clients,
-        evaluate_metrics_aggregation_fn=weighted_average,
-    )
-    fl.server.start_server(
-        server_address=f"127.0.0.1:{port}",
-        config=fl.server.ServerConfig(num_rounds=num_rounds),
-        strategy=strategy,
-    )
+def terminate_processes(processes: List[subprocess.Popen]) -> None:
+    """Terminate all child processes cleanly."""
+    for p in processes:
+        if p.poll() is None:
+            try:
+                p.terminate()
+            except Exception:
+                pass
 
+    time.sleep(2)
 
-def start_client(client_id: int, num_clients: int, port: int, non_iid: bool, batch_size: int) -> None:
-    client = MnistFlowerClient(
-        client_id=client_id,
-        num_clients=num_clients,
-        iid=not non_iid,
-        batch_size=batch_size,
-    )
-    fl.client.start_numpy_client(server_address=f"127.0.0.1:{port}", client=client)
+    for p in processes:
+        if p.poll() is None:
+            try:
+                p.kill()
+            except Exception:
+                pass
 
 
 def main() -> None:
@@ -57,28 +52,70 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--non-iid", action="store_true")
+    parser.add_argument(
+        "--startup-wait",
+        type=float,
+        default=5.0,
+        help="Seconds to wait for the server before starting clients.",
+    )
     args = parser.parse_args()
 
-    server_thread = threading.Thread(
-        target=start_server,
-        args=(args.num_rounds, args.num_clients, args.port),
-        daemon=True,
-    )
-    server_thread.start()
-    time.sleep(3)
+    src_dir = Path(__file__).resolve().parent
+    python = sys.executable
+    server_address = f"127.0.0.1:{args.port}"
 
-    client_threads = []
-    for cid in range(args.num_clients):
-        t = threading.Thread(
-            target=start_client,
-            args=(cid, args.num_clients, args.port, args.non_iid, args.batch_size),
-            daemon=True,
-        )
-        t.start()
-        client_threads.append(t)
+    processes: List[subprocess.Popen] = []
 
-    for t in client_threads:
-        t.join()
+    server_cmd = [
+        python,
+        str(src_dir / "server.py"),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(args.port),
+        "--num-rounds",
+        str(args.num_rounds),
+        "--min-clients",
+        str(args.num_clients),
+    ]
+
+    try:
+        server_proc = run_process(server_cmd)
+        processes.append(server_proc)
+
+        print(f"\nWaiting {args.startup_wait} seconds for the server to start...", flush=True)
+        time.sleep(args.startup_wait)
+
+        for cid in range(args.num_clients):
+            client_cmd = [
+                python,
+                str(src_dir / "client.py"),
+                "--server-address",
+                server_address,
+                "--client-id",
+                str(cid),
+                "--num-clients",
+                str(args.num_clients),
+                "--batch-size",
+                str(args.batch_size),
+            ]
+            if args.non_iid:
+                client_cmd.append("--non-iid")
+            processes.append(run_process(client_cmd))
+
+        # Wait until all clients finish. The server usually exits after completing rounds.
+        for p in processes[1:]:
+            p.wait()
+
+        # Give server a moment to exit by itself, then terminate if needed.
+        time.sleep(2)
+        if server_proc.poll() is None:
+            server_proc.terminate()
+
+    except KeyboardInterrupt:
+        print("\nInterrupted. Stopping server and clients...", flush=True)
+    finally:
+        terminate_processes(processes)
 
 
 if __name__ == "__main__":
